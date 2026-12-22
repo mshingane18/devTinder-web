@@ -1,18 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PUZZLES } from "./data";
-
-const GAME_TIME = 300;
-
-const getRandomPuzzle = (previousId = null) => {
-  const availablePuzzles = PUZZLES.filter((puzzle) => puzzle.id !== previousId);
-
-  // If there is only one puzzle, reuse it safely
-  if (availablePuzzles.length === 0) {
-    return PUZZLES[0];
-  }
-
-  return availablePuzzles[Math.floor(Math.random() * availablePuzzles.length)];
-};
+import { useEffect, useMemo, useRef, useState } from "react";
+import { MAX_LEVEL, getRandomPuzzleForLevel } from "./data";
 
 const getRowCol = (index, size) => ({
   row: Math.floor(index / size),
@@ -42,7 +29,7 @@ const isSamePath = (selectedPath, targetPath) => {
     return true;
   }
 
-  // Allow selecting the word backwards
+  // Reverse direction
   const reverseMatch = selectedPath.every(
     (cell, index) => cell === targetPath[targetPath.length - 1 - index],
   );
@@ -51,20 +38,22 @@ const isSamePath = (selectedPath, targetPath) => {
 };
 
 const DevWordGame = ({ onClose }) => {
+  /*
+   * --------------------------------------------------
+   * GAME STATE
+   * --------------------------------------------------
+   */
+
   const [gameState, setGameState] = useState("idle");
-  const [puzzle, setPuzzle] = useState(() => getRandomPuzzle());
+
+  const [level, setLevel] = useState(() => {
+    return Number(localStorage.getItem("devword-level")) || 1;
+  });
+
+  const [puzzle, setPuzzle] = useState(null);
 
   const [selectedCells, setSelectedCells] = useState([]);
 
-  /*
-    Store all cells that belong to correctly solved words.
-
-    Example:
-    {
-      REACT: [0, 1, 2, 3, 4],
-      NODE: [6, 7, 8, 9]
-    }
-  */
   const [solvedWords, setSolvedWords] = useState({});
 
   const [message, setMessage] = useState("");
@@ -77,20 +66,55 @@ const DevWordGame = ({ onClose }) => {
 
   const dragStartedRef = useRef(false);
 
-  const boardSize = puzzle.board.length;
+  /*
+   * --------------------------------------------------
+   * PERSIST CURRENT LEVEL
+   * --------------------------------------------------
+   */
+
+  useEffect(() => {
+    localStorage.setItem("devword-level", level);
+  }, [level]);
 
   /*
-    All cells that have already been used
-    by correctly solved words.
-  */
+   * --------------------------------------------------
+   * BOARD SIZE
+   *
+   * Important:
+   * puzzle is null when game is idle.
+   * Therefore we must not directly do:
+   *
+   * puzzle.board.length
+   *
+   * --------------------------------------------------
+   */
+
+  const boardSize = puzzle?.board?.length ?? 0;
+
+  /*
+   * --------------------------------------------------
+   * LOCKED CELLS
+   *
+   * Cells belonging to solved words cannot be selected
+   * again.
+   * --------------------------------------------------
+   */
+
   const lockedCells = useMemo(() => {
     return new Set(Object.values(solvedWords).flat());
   }, [solvedWords]);
 
   /*
-    Current word being selected.
-  */
+   * --------------------------------------------------
+   * CURRENT WORD
+   * --------------------------------------------------
+   */
+
   const currentWord = useMemo(() => {
+    if (!puzzle || boardSize === 0 || selectedCells.length === 0) {
+      return "";
+    }
+
     return selectedCells
       .map((index) => {
         const { row, col } = getRowCol(index, boardSize);
@@ -101,8 +125,13 @@ const DevWordGame = ({ onClose }) => {
   }, [selectedCells, puzzle, boardSize]);
 
   /*
-    Start timer only when the game starts.
-  */
+   * --------------------------------------------------
+   * TIMER
+   *
+   * Timer runs only while the game is playing.
+   * --------------------------------------------------
+   */
+
   useEffect(() => {
     if (gameState !== "playing") {
       return;
@@ -116,25 +145,41 @@ const DevWordGame = ({ onClose }) => {
   }, [gameState]);
 
   /*
-    Finish automatically when all words
-    have been discovered.
-  */
+   * --------------------------------------------------
+   * AUTO COMPLETE
+   *
+   * When all words are found, move to finished state.
+   * --------------------------------------------------
+   */
+
   useEffect(() => {
     if (
       gameState === "playing" &&
+      puzzle &&
       Object.keys(solvedWords).length === puzzle.words.length
     ) {
       setGameState("finished");
       setIsDragging(false);
       setSelectedCells([]);
+      dragStartedRef.current = false;
     }
-  }, [solvedWords, puzzle.words.length, gameState]);
+  }, [solvedWords, puzzle, gameState]);
 
   /*
-    START GAME
-  */
+   * --------------------------------------------------
+   * START GAME
+   *
+   * Starts a random puzzle from the CURRENT level.
+   * --------------------------------------------------
+   */
+
   const startGame = () => {
-    const nextPuzzle = getRandomPuzzle();
+    const nextPuzzle = getRandomPuzzleForLevel(level);
+
+    if (!nextPuzzle) {
+      console.error(`No puzzle available for level ${level}`);
+      return;
+    }
 
     setPuzzle(nextPuzzle);
     setSelectedCells([]);
@@ -147,6 +192,51 @@ const DevWordGame = ({ onClose }) => {
 
     setGameState("playing");
   };
+
+  /*
+   * --------------------------------------------------
+   * START NEXT LEVEL
+   *
+   * Only called after successfully completing the
+   * current level.
+   * --------------------------------------------------
+   */
+
+  const startNextLevel = () => {
+    const nextLevel = level >= MAX_LEVEL ? 1 : level + 1;
+
+    setLevel(nextLevel);
+
+    localStorage.setItem("devword-level", String(nextLevel));
+
+    const nextPuzzle = getRandomPuzzleForLevel(nextLevel);
+
+    setPuzzle(nextPuzzle);
+
+    setGameState("playing");
+    setSelectedCells([]);
+    setSolvedWords({});
+    setMessage("");
+    setElapsedTime(0);
+    setScore(0);
+    setIsDragging(false);
+    dragStartedRef.current = false;
+  };
+
+  /*
+   * --------------------------------------------------
+   * FINISH GAME
+   *
+   * Returns to idle screen.
+   *
+   * IMPORTANT:
+   * We intentionally DO NOT reset level.
+   *
+   * Example:
+   * User reaches Level 3 -> Finish Game
+   * Next time they start -> Level 3.
+   * --------------------------------------------------
+   */
 
   const finishGame = () => {
     setGameState("idle");
@@ -159,8 +249,33 @@ const DevWordGame = ({ onClose }) => {
     dragStartedRef.current = false;
   };
 
+  /*
+   * --------------------------------------------------
+   * TRY ANOTHER PUZZLE
+   *
+   * IMPORTANT:
+   * This stays on the CURRENT level.
+   *
+   * Example:
+   * Current Level = 2
+   * Try Another Puzzle -> another Level 2 puzzle
+   *
+   * It does NOT increase the level.
+   * --------------------------------------------------
+   */
+
   const startNewPuzzle = () => {
-    const nextPuzzle = getRandomPuzzle(puzzle.id);
+    if (!puzzle) {
+      startGame();
+      return;
+    }
+
+    const nextPuzzle = getRandomPuzzleForLevel(level, puzzle.id);
+
+    if (!nextPuzzle) {
+      console.error(`No puzzle available for level ${level}`);
+      return;
+    }
 
     setPuzzle(nextPuzzle);
     setSelectedCells([]);
@@ -173,20 +288,41 @@ const DevWordGame = ({ onClose }) => {
 
     setGameState("playing");
   };
+
   /*
-    Start selecting letters.
-  */
+   * --------------------------------------------------
+   * POINTER DOWN
+   *
+   * Start selecting a word.
+   * --------------------------------------------------
+   */
+
   const handlePointerDown = (event, index) => {
-    if (gameState !== "playing") return;
+    if (gameState !== "playing" || !puzzle) {
+      return;
+    }
 
     /*
-      A solved cell can never be selected again.
-    */
+     * Solved cells cannot be selected again.
+     */
     if (lockedCells.has(index)) {
       return;
     }
 
+    /*
+     * Blocked cells cannot be selected.
+     */
+    if (puzzle.board.flat()[index] === null) {
+      return;
+    }
+
     event.preventDefault();
+
+    /*
+     * Capture pointer so dragging continues even if the
+     * pointer moves outside the original button.
+     */
+    event.currentTarget.setPointerCapture?.(event.pointerId);
 
     dragStartedRef.current = true;
 
@@ -197,10 +333,23 @@ const DevWordGame = ({ onClose }) => {
   };
 
   /*
-    Continue selecting letters.
-  */
+   * --------------------------------------------------
+   * POINTER MOVE
+   *
+   * Add cells while dragging.
+   *
+   * We intentionally do NOT require adjacent cells here
+   * because your puzzle data contains explicit paths.
+   * --------------------------------------------------
+   */
+
   const handlePointerMove = (event) => {
-    if (!isDragging || gameState !== "playing" || !dragStartedRef.current) {
+    if (
+      !isDragging ||
+      gameState !== "playing" ||
+      !dragStartedRef.current ||
+      !puzzle
+    ) {
       return;
     }
 
@@ -208,26 +357,44 @@ const DevWordGame = ({ onClose }) => {
 
     const cell = element?.closest("[data-cell-index]");
 
-    if (!cell) return;
-
-    const index = Number(cell.dataset.cellIndex);
-
-    // Ignore invalid / blocked cells
-    if (Number.isNaN(index) || puzzle.board.flat()[index] === null) {
+    if (!cell) {
       return;
     }
 
-    // Solved cells cannot be selected again
+    const index = Number(cell.dataset.cellIndex);
+
+    /*
+     * Invalid index
+     */
+    if (Number.isNaN(index)) {
+      return;
+    }
+
+    /*
+     * Blocked cell
+     */
+    if (puzzle.board.flat()[index] === null) {
+      return;
+    }
+
+    /*
+     * Solved cell
+     */
     if (lockedCells.has(index)) {
       return;
     }
 
     setSelectedCells((previous) => {
+      /*
+       * First cell
+       */
       if (previous.length === 0) {
         return [index];
       }
 
-      // Don't select the same cell twice
+      /*
+       * Don't select the same cell twice.
+       */
       if (previous.includes(index)) {
         return previous;
       }
@@ -237,29 +404,40 @@ const DevWordGame = ({ onClose }) => {
   };
 
   /*
-    Finish selecting current word.
-  */
+   * --------------------------------------------------
+   * POINTER UP
+   *
+   * Check whether selected path matches one of the
+   * predefined puzzle paths.
+   * --------------------------------------------------
+   */
+
   const handlePointerUp = () => {
-    if (!isDragging) return;
+    if (!isDragging) {
+      return;
+    }
 
     setIsDragging(false);
     dragStartedRef.current = false;
 
-    if (selectedCells.length === 0) {
+    if (!puzzle || selectedCells.length === 0) {
+      setSelectedCells([]);
       return;
     }
 
     /*
-     * Find a word whose predefined path
-     * matches the selected cells.
+     * Find matching word.
      */
     const matchedWord = puzzle.words.find((item) =>
       isSamePath(selectedCells, item.path),
     );
 
     /*
-     * No matching word.
+     * --------------------------------------------------
+     * INVALID WORD
+     * --------------------------------------------------
      */
+
     if (!matchedWord) {
       setMessage("Not a target word");
       setSelectedCells([]);
@@ -267,8 +445,11 @@ const DevWordGame = ({ onClose }) => {
     }
 
     /*
-     * Word already solved.
+     * --------------------------------------------------
+     * WORD ALREADY SOLVED
+     * --------------------------------------------------
      */
+
     if (solvedWords[matchedWord.word]) {
       setMessage("You already found this word.");
       setSelectedCells([]);
@@ -276,8 +457,11 @@ const DevWordGame = ({ onClose }) => {
     }
 
     /*
-     * Correct word.
+     * --------------------------------------------------
+     * CORRECT WORD
+     * --------------------------------------------------
      */
+
     const points = matchedWord.word.length * 10;
 
     setSolvedWords((previous) => ({
@@ -293,8 +477,11 @@ const DevWordGame = ({ onClose }) => {
   };
 
   /*
-    Get the solved word that owns a cell.
-  */
+   * --------------------------------------------------
+   * GET WORD THAT OWNS A CELL
+   * --------------------------------------------------
+   */
+
   const getSolvedWordForCell = (index) => {
     return Object.entries(solvedWords).find(([, cells]) =>
       cells.includes(index),
@@ -302,8 +489,11 @@ const DevWordGame = ({ onClose }) => {
   };
 
   /*
-    Different color for each solved word.
-  */
+   * --------------------------------------------------
+   * COLORS FOR SOLVED WORDS
+   * --------------------------------------------------
+   */
+
   const solvedColors = [
     "bg-primary text-primary-content",
     "bg-secondary text-secondary-content",
@@ -313,10 +503,16 @@ const DevWordGame = ({ onClose }) => {
     "bg-info text-info-content",
   ];
 
+  /*
+   * --------------------------------------------------
+   * CELL CLASS
+   * --------------------------------------------------
+   */
+
   const getCellClass = (index) => {
     /*
-      Correctly solved cells stay permanently colored.
-    */
+     * Correctly solved cells stay permanently colored.
+     */
     const solvedWord = getSolvedWordForCell(index);
 
     if (solvedWord) {
@@ -328,8 +524,8 @@ const DevWordGame = ({ onClose }) => {
     }
 
     /*
-      Currently selected cells.
-    */
+     * Currently selected cells.
+     */
     if (selectedCells.includes(index)) {
       return "bg-primary text-primary-content scale-105 shadow-lg";
     }
@@ -338,10 +534,11 @@ const DevWordGame = ({ onClose }) => {
   };
 
   /*
-    -------------------------
-    START SCREEN
-    -------------------------
-  */
+   * ==================================================
+   * START SCREEN
+   * ==================================================
+   */
+
   if (gameState === "idle") {
     return (
       <section className="w-full rounded-2xl border border-base-content/10 bg-base-100 p-6 text-center shadow-xl sm:p-8">
@@ -358,8 +555,8 @@ const DevWordGame = ({ onClose }) => {
         </h2>
 
         <p className="mx-auto mt-3 max-w-sm text-sm leading-6 text-base-content/60">
-          Find developer-related words by connecting adjacent letters. Some
-          surprise words are mixed in too.
+          Find developer-related words by connecting letters. Some surprise
+          words are mixed in too.
         </p>
 
         <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -368,6 +565,10 @@ const DevWordGame = ({ onClose }) => {
           <span className="badge badge-outline">💻 Developer words</span>
 
           <span className="badge badge-outline">⏱️ Timed</span>
+        </div>
+
+        <div className="mt-4 text-sm font-semibold text-base-content/60">
+          Current Level: <span className="text-primary">{level}</span>
         </div>
 
         <button
@@ -382,7 +583,7 @@ const DevWordGame = ({ onClose }) => {
           <button
             type="button"
             onClick={onClose}
-            className="btn btn-ghost mt-2 block mx-auto"
+            className="btn btn-ghost mx-auto mt-2 block"
           >
             Back
           </button>
@@ -392,29 +593,31 @@ const DevWordGame = ({ onClose }) => {
   }
 
   /*
-    -------------------------
-    FINISHED SCREEN
-    -------------------------
-  */
+   * ==================================================
+   * FINISHED SCREEN
+   * ==================================================
+   */
+
   if (gameState === "finished") {
+    const isLastLevel = level >= MAX_LEVEL;
+
     return (
       <section className="w-full rounded-2xl border border-base-content/10 bg-base-100 p-6 text-center shadow-xl sm:p-8">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-success/10 text-3xl">
           🎉
         </div>
 
-        <p className="mt-4 text-xs font-bold uppercase tracking-[0.2em] text-success">
-          Puzzle completed
-        </p>
-
-        <h2 className="mt-2 text-2xl font-bold text-base-content">
-          Nice work!
+        <h2 className="text-2xl font-bold text-base-content">
+          Level {level} Complete!
         </h2>
+
+        <h3 className="mt-2 text-xl font-bold text-base-content">Nice work!</h3>
 
         <p className="mt-2 text-sm text-base-content/60">
           You found all {puzzle.words.length} words.
         </p>
 
+        {/* Stats */}
         <div className="mt-6 grid grid-cols-2 gap-3">
           <div className="rounded-xl bg-base-200 p-4">
             <p className="text-xs text-base-content/60">Solve time</p>
@@ -431,6 +634,7 @@ const DevWordGame = ({ onClose }) => {
           </div>
         </div>
 
+        {/* Found words */}
         <div className="mt-6">
           <p className="mb-3 text-sm font-semibold">Words found</p>
 
@@ -448,9 +652,32 @@ const DevWordGame = ({ onClose }) => {
           </div>
         </div>
 
+        {/* Actions */}
         <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
-          <button type="button" onClick={startGame} className="btn btn-primary">
-            Play Again
+          {!isLastLevel ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={startNextLevel}
+            >
+              Play Level {level + 1}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={finishGame}
+            >
+              🏆 All Levels Complete
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={finishGame}
+          >
+            Finish Game
           </button>
 
           {onClose && (
@@ -464,10 +691,15 @@ const DevWordGame = ({ onClose }) => {
   }
 
   /*
-    -------------------------
-    PLAYING SCREEN
-    -------------------------
-  */
+   * ==================================================
+   * PLAYING SCREEN
+   * ==================================================
+   */
+
+  if (!puzzle) {
+    return null;
+  }
+
   return (
     <section
       className="w-full rounded-2xl border border-base-content/10 bg-base-100 p-4 shadow-xl sm:p-6"
@@ -483,7 +715,7 @@ const DevWordGame = ({ onClose }) => {
           </p>
 
           <h2 className="mt-1 text-xl font-bold text-base-content">
-            Find the hidden words
+            Level {level}
           </h2>
         </div>
 
@@ -555,7 +787,9 @@ const DevWordGame = ({ onClose }) => {
         {puzzle.board.flat().map((letter, index) => {
           const solvedWord = getSolvedWordForCell(index);
 
-          // Blocked cell
+          /*
+           * Blocked cell
+           */
           if (letter === null) {
             return (
               <div
@@ -620,6 +854,8 @@ const DevWordGame = ({ onClose }) => {
           ))}
         </div>
       </div>
+
+      {/* Game actions */}
       <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
         <button
           type="button"
